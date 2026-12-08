@@ -6,6 +6,7 @@ const { exec } = require('child_process');
 const util = require('util');
 const crypto = require('crypto');
 const { createHash, getDiagramFilename } = require('./diagram-utils');
+const { DiagramCache } = require('./cache');
 let pLimit;
 
 const execAsync = util.promisify(exec);
@@ -13,6 +14,7 @@ const execAsync = util.promisify(exec);
 const metadataBlockRegex = /---([\s\S]*?)---/;
 const idRegex = /id:\s*(.*)/;
 const prerenderRegex = /prerender:\s*false/;
+const noCacheRegex = /cache:\s*false/;
 const draftRegex = /draft:\s*true/;
 
 /**
@@ -76,54 +78,9 @@ function extractMermaidBlocks(content) {
  * can be reviewed with its diagrams; skip them only for production.
  */
 const shouldSkipDrafts = () => process.env.NODE_ENV === 'production';
-const cacheVersion = 1;
 
 function createRenderSignature(payload) {
   return crypto.createHash('sha256').update(payload).digest('hex');
-}
-
-async function readCacheIndex(cacheFilePath) {
-  if (!cacheFilePath) {
-    return {};
-  }
-
-  try {
-    const raw = await fs.readFile(cacheFilePath, 'utf8');
-    const parsed = JSON.parse(raw);
-
-    if (parsed.version !== cacheVersion || typeof parsed.tasks !== 'object') {
-      return {};
-    }
-
-    return parsed.tasks;
-  } catch (err) {
-    if (err.code !== 'ENOENT') {
-      error(`Failed to read cache file: ${cacheFilePath}`, err);
-    }
-
-    return {};
-  }
-}
-
-async function writeCacheIndex(cacheFilePath, cacheIndex) {
-  if (!cacheFilePath) {
-    return;
-  }
-
-  await fs.mkdir(path.dirname(cacheFilePath), { recursive: true });
-  await fs.writeFile(
-    cacheFilePath,
-    JSON.stringify({ version: cacheVersion, tasks: cacheIndex }, null, 2)
-  );
-}
-
-async function pathExists(filePath) {
-  try {
-    await fs.access(filePath);
-    return true;
-  } catch (err) {
-    return false;
-  }
 }
 
 // --- Logging helpers ---
@@ -146,7 +103,7 @@ async function renderAllMermaidDiagrams(options) {
     outputDir,
     themeConfigPath,
     themeConfigHash,
-    cacheFilePath,
+    cache = new DiagramCache(null),
     defaultLocale,
     outputFormat,
     concurrency,
@@ -166,8 +123,6 @@ async function renderAllMermaidDiagrams(options) {
   log(`Starting build with concurrency: ${concurrency}`);
 
   await fs.mkdir(outputDir, { recursive: true });
-  const cacheIndex = await readCacheIndex(cacheFilePath);
-  let cacheIndexChanged = false;
 
   const themeConfigFile = themeConfigPath ? `-c "${themeConfigPath}"` : '';
   if (themeConfigPath) {
@@ -243,16 +198,23 @@ async function renderAllMermaidDiagrams(options) {
         outputFormat,
       });
       const outputPath = path.join(outputDir, filename);
+      // Everything the image depends on. The file name and the locale are
+      // not part of it: the same code with the same settings draws the same
+      // image in every locale.
+      const renderSettings = {
+        mermaidCode,
+        outputFormat,
+        outputSuffix,
+        themeName,
+        themeConfigHash: themeConfigHash || 'default',
+        mmdcArgs,
+      };
+      const cached = !noCacheRegex.test(metadataContent);
+      const contentKey = createRenderSignature(
+        JSON.stringify({ ...renderSettings, cached })
+      );
       const renderSignature = createRenderSignature(
-        JSON.stringify({
-          filename,
-          mermaidCode,
-          outputFormat,
-          outputSuffix,
-          themeName,
-          themeConfigHash: themeConfigHash || 'default',
-          mmdcArgs,
-        })
+        JSON.stringify({ filename, ...renderSettings })
       );
 
       log(
@@ -265,7 +227,10 @@ async function renderAllMermaidDiagrams(options) {
         filename,
         mermaidCode,
         outputPath,
+        contentKey,
         renderSignature,
+        // `cache: false`: rendered on every build, never stored.
+        cached,
       });
     }
   }
@@ -280,96 +245,119 @@ async function renderAllMermaidDiagrams(options) {
     `Found ${uniqueTasks.length} unique diagrams to render for theme '${themeName}'.`
   );
 
-  const renderPromises = [];
+  // Diagrams with the same code and settings, usually one per locale whose
+  // diagram was not translated, are rendered once and copied.
+  const tasksByContent = new Map();
+  for (const task of uniqueTasks) {
+    const group = tasksByContent.get(task.contentKey) ?? [];
+    group.push(task);
+    tasksByContent.set(task.contentKey, group);
+  }
+
   let renderedCount = 0;
+  let copiedCount = 0;
   let skippedCount = 0;
 
-  for (const task of uniqueTasks) {
-    renderPromises.push(
-      limit(async () => {
-        const tempInputFile = path.join(tempDir, `temp_${task.filename}.mmd`);
-        const hasCachedOutput = await pathExists(task.outputPath);
-        let wroteTempInput = false;
+  async function render(task) {
+    const tempInputFile = path.join(tempDir, `temp_${task.filename}.mmd`);
+    log(`Rendering: ${task.filename}`);
+    await fs.writeFile(tempInputFile, task.mermaidCode);
 
-        try {
-          if (
-            hasCachedOutput &&
-            cacheIndex[task.filename] === task.renderSignature
-          ) {
-            success(`Skipping cached: ${task.filename}`);
-            skippedCount++;
-            return;
-          }
+    try {
+      if (renderDiagram) {
+        await renderDiagram({
+          ...task,
+          tempInputFile,
+          themeConfigPath,
+          themeName,
+          outputFormat,
+          outputSuffix,
+          mmdcArgs,
+        });
+      } else {
+        await execAsync(
+          `npx mmdc -i "${tempInputFile}" -o "${task.outputPath}" ${themeConfigFile} ${themeNameConfig} ${mmdcArgs.join(
+            ' '
+          )}`
+        );
+      }
+    } finally {
+      try {
+        await fs.unlink(tempInputFile);
+      } catch (unlinkErr) {
+        error(`Failed to delete temp file: ${tempInputFile}`, unlinkErr);
+      }
+    }
+  }
 
-          if (hasCachedOutput) {
-            log(`Cache changed, re-rendering: ${task.filename}`);
-          } else {
-            log(`No cached output found, rendering: ${task.filename}`);
-          }
+  async function processGroup(group) {
+    const missing = [];
+    let source = null;
 
-          await fs.writeFile(tempInputFile, task.mermaidCode);
-          wroteTempInput = true;
+    for (const task of group) {
+      if (
+        task.cached &&
+        (await cache.restore(task.filename, task.renderSignature, task.outputPath))
+      ) {
+        success(`Restored from cache: ${task.filename}`);
+        skippedCount++;
+        source ??= task;
+      } else {
+        missing.push(task);
+      }
+    }
+    if (missing.length === 0) {
+      return;
+    }
 
-          log(`Rendering: ${task.filename}`);
-          if (renderDiagram) {
-            await renderDiagram({
-              ...task,
-              tempInputFile,
-              themeConfigPath,
-              themeName,
-              outputFormat,
-              outputSuffix,
-              mmdcArgs,
-            });
-          } else {
-            await execAsync(
-              `npx mmdc -i "${tempInputFile}" -o "${task.outputPath}" ${themeConfigFile} ${themeNameConfig} ${mmdcArgs.join(
-                ' '
-              )}`
-            );
-          }
-
-          cacheIndex[task.filename] = task.renderSignature;
-          cacheIndexChanged = true;
-          success(`Finished rendering: ${task.filename}`);
-          renderedCount++;
-        } catch (err) {
-          if (cacheIndex[task.filename]) {
-            delete cacheIndex[task.filename];
-            cacheIndexChanged = true;
-          }
-
-          error(`Failed to render ${task.filename}`, err);
-          if (err.stdout) console.error(err.stdout);
-          if (err.stderr) console.error(err.stderr);
-        } finally {
-          if (wroteTempInput) {
-            try {
-              await fs.unlink(tempInputFile);
-            } catch (unlinkErr) {
-              error(`Failed to delete temp file: ${tempInputFile}`, unlinkErr);
-            }
-          }
+    const pending = [...missing];
+    try {
+      if (!source) {
+        source = missing.shift();
+        await render(source);
+        if (source.cached) {
+          await cache.store(source.filename, source.renderSignature, source.outputPath);
         }
-      })
-    );
+        success(`Finished rendering: ${source.filename}`);
+        renderedCount++;
+      }
+
+      for (const task of missing) {
+        await fs.copyFile(source.outputPath, task.outputPath);
+        if (task.cached) {
+          await cache.store(task.filename, task.renderSignature, task.outputPath);
+        }
+        success(`Copied ${source.filename} to ${task.filename}`);
+        copiedCount++;
+      }
+    } catch (err) {
+      pending.forEach((task) => cache.forget(task.filename));
+
+      error(`Failed to render ${pending.map((task) => task.filename).join(', ')}`, err);
+      if (err.stdout) console.error(err.stdout);
+      if (err.stderr) console.error(err.stderr);
+    }
   }
 
-  await Promise.all(renderPromises);
-
-  if (cacheIndexChanged) {
-    await writeCacheIndex(cacheFilePath, cacheIndex);
-  }
+  await Promise.all(
+    [...tasksByContent.values()].map((group) => limit(() => processGroup(group)))
+  );
 
   success(`--- Mermaid Theme Build Finished ('${themeName}') ---`);
   success(`Rendered: ${renderedCount} new`);
+  success(`Copied:   ${copiedCount} identical`);
   success(`Skipped:  ${skippedCount} cached`);
   log('------------------------------------');
 
   return {
     renderedCount,
+    copiedCount,
     skippedCount,
     totalCount: uniqueTasks.length,
+    // The images the cache keeps; the rest are pruned from it.
+    cachedFilenames: uniqueTasks
+      .filter((task) => task.cached)
+      .map((task) => task.filename),
   };
 }
 

@@ -14,11 +14,11 @@
   "dependencies": {
     "globby": "^13.2.2",
     "p-limit": "^4.0.0",
-    "@mermaid-js/mermaid-cli": "^10.9.0",
     "unist-util-visit": "^5.0.0"
   },
   "peerDependencies": {
-    "@docusaurus/core": "^3.0.0"
+    "@docusaurus/core": "^3.0.0",
+    "@mermaid-js/mermaid-cli": "^11.15.0"
   },
   "engines": {
     "node": ">=18.0"

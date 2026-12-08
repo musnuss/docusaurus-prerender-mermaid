@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 
 const { renderAllMermaidDiagrams } = require('../renderer');
+const { DiagramCache } = require('../cache');
 
 test('re-renders cached diagrams when mermaid code changes for a stable id', async (t) => {
   const tempRoot = await fs.mkdtemp(
@@ -19,12 +20,7 @@ test('re-renders cached diagrams when mermaid code changes for a stable id', asy
   const docsDir = path.join(siteDir, 'docs');
   const outputDir = path.join(siteDir, 'static', 'img', 'diagrams');
   const tempDir = path.join(siteDir, '.tmp');
-  const cacheFilePath = path.join(
-    siteDir,
-    '.docusaurus',
-    'docusaurus-plugin-mermaid-static',
-    'cache-test.json'
-  );
+  const cache = await DiagramCache.open(path.join(siteDir, '.cache'));
   const renderCalls = [];
 
   await fs.mkdir(docsDir, { recursive: true });
@@ -55,7 +51,7 @@ test('re-renders cached diagrams when mermaid code changes for a stable id', asy
     outputDir,
     themeConfigPath: null,
     themeConfigHash: 'default',
-    cacheFilePath,
+    cache,
     defaultLocale: 'en',
     outputFormat: 'svg',
     concurrency: 1,
@@ -142,7 +138,6 @@ test('renders separate assets when explicit ids are reused across files', async 
     outputDir,
     themeConfigPath: null,
     themeConfigHash: 'default',
-    cacheFilePath: null,
     defaultLocale: 'en',
     outputFormat: 'svg',
     concurrency: 1,
@@ -208,7 +203,6 @@ test('renders draft docs in development and skips them in production', async (t)
     outputDir,
     themeConfigPath: null,
     themeConfigHash: 'default',
-    cacheFilePath: path.join(siteDir, '.docusaurus', `cache-${name}.json`),
     defaultLocale: 'en',
     outputFormat: 'svg',
     concurrency: 1,
@@ -299,7 +293,6 @@ test('ignores mermaid examples nested in other code blocks, like remark', async 
     outputDir,
     themeConfigPath: null,
     themeConfigHash: 'default',
-    cacheFilePath: path.join(siteDir, '.docusaurus', 'cache-nested.json'),
     defaultLocale: 'en',
     outputFormat: 'svg',
     concurrency: 1,
@@ -329,4 +322,220 @@ test('ignores mermaid examples nested in other code blocks, like remark', async 
     })
   );
   assert.deepEqual([...renderCalls].sort(), [...expected].sort());
+});
+
+test('restores cached diagrams into an empty output directory without rendering', async (t) => {
+  const tempRoot = await fs.mkdtemp(
+    path.join(os.tmpdir(), 'docusaurus-prerender-mermaid-')
+  );
+
+  t.after(async () => {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  const siteDir = tempRoot;
+  const docsDir = path.join(siteDir, 'docs');
+  const outputDir = path.join(siteDir, 'static', 'img', 'diagrams');
+  const cacheDir = path.join(siteDir, 'node_modules', '.cache', 'diagrams');
+  const tempDir = path.join(siteDir, '.tmp');
+  const renderCalls = [];
+
+  await fs.mkdir(docsDir, { recursive: true });
+  await fs.mkdir(tempDir, { recursive: true });
+  await fs.writeFile(
+    path.join(docsDir, 'cached.mdx'),
+    ['```mermaid', 'graph TD', '  A[Cached] --> B[Diagram]', '```', ''].join(
+      '\n'
+    )
+  );
+
+  const render = async (cache) =>
+    renderAllMermaidDiagrams({
+      siteDir,
+      contentPaths: ['docs'],
+      outputDir,
+      themeConfigPath: null,
+      themeConfigHash: 'default',
+      cache,
+      defaultLocale: 'en',
+      outputFormat: 'svg',
+      concurrency: 1,
+      mmdcArgs: ['-b', 'transparent'],
+      tempDir,
+      themeName: 'neutral',
+      outputSuffix: '-light',
+      renderDiagram: async (task) => {
+        renderCalls.push(task.filename);
+        await fs.writeFile(task.outputPath, task.mermaidCode);
+      },
+    });
+
+  const firstCache = await DiagramCache.open(cacheDir);
+  const first = await render(firstCache);
+  await firstCache.prune(new Set(first.cachedFilenames));
+  await firstCache.save();
+  assert.equal(renderCalls.length, 1);
+
+  // A fresh checkout: static/ is gone, node_modules/.cache was kept.
+  await fs.rm(path.join(siteDir, 'static'), { recursive: true, force: true });
+  const second = await render(await DiagramCache.open(cacheDir));
+
+  assert.equal(renderCalls.length, 1);
+  assert.equal(second.skippedCount, 1);
+  assert.match(
+    await fs.readFile(path.join(outputDir, first.cachedFilenames[0]), 'utf8'),
+    /A\[Cached\]/
+  );
+});
+
+test('drops cached images that no diagram uses any more', async (t) => {
+  const cacheDir = await fs.mkdtemp(
+    path.join(os.tmpdir(), 'docusaurus-prerender-mermaid-cache-')
+  );
+
+  t.after(async () => {
+    await fs.rm(cacheDir, { recursive: true, force: true });
+  });
+
+  const source = path.join(cacheDir, 'source.svg');
+  await fs.writeFile(source, '<svg/>');
+  const cache = await DiagramCache.open(cacheDir);
+  await cache.store('kept.svg', 'one', source);
+  await cache.store('stale.svg', 'two', source);
+  await fs.rm(source);
+
+  await cache.prune(new Set(['kept.svg']));
+  await cache.save();
+
+  assert.deepEqual((await fs.readdir(cacheDir)).sort(), [
+    'index.json',
+    'kept.svg',
+  ]);
+  assert.deepEqual(Object.keys((await DiagramCache.open(cacheDir)).entries), [
+    'kept.svg',
+  ]);
+});
+
+test('renders a diagram with cache: false on every build and never stores it', async (t) => {
+  const tempRoot = await fs.mkdtemp(
+    path.join(os.tmpdir(), 'docusaurus-prerender-mermaid-')
+  );
+
+  t.after(async () => {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  const siteDir = tempRoot;
+  const docsDir = path.join(siteDir, 'docs');
+  const outputDir = path.join(siteDir, 'static', 'img', 'diagrams');
+  const cacheDir = path.join(siteDir, 'node_modules', '.cache', 'diagrams');
+  const tempDir = path.join(siteDir, '.tmp');
+  const renderCalls = [];
+
+  await fs.mkdir(docsDir, { recursive: true });
+  await fs.mkdir(tempDir, { recursive: true });
+  await fs.writeFile(
+    path.join(docsDir, 'today.mdx'),
+    [
+      '```mermaid',
+      '---',
+      'cache: false',
+      '---',
+      'gantt',
+      '  Task :a1, 2026-01-01, 30d',
+      '```',
+      '',
+    ].join('\n')
+  );
+
+  for (let build = 0; build < 2; build++) {
+    const cache = await DiagramCache.open(cacheDir);
+    const result = await renderAllMermaidDiagrams({
+      siteDir,
+      contentPaths: ['docs'],
+      outputDir,
+      themeConfigPath: null,
+      themeConfigHash: 'default',
+      cache,
+      defaultLocale: 'en',
+      outputFormat: 'svg',
+      concurrency: 1,
+      mmdcArgs: ['-b', 'transparent'],
+      tempDir,
+      themeName: 'neutral',
+      outputSuffix: '-light',
+      renderDiagram: async (task) => {
+        renderCalls.push(task.filename);
+        await fs.writeFile(task.outputPath, task.mermaidCode);
+      },
+    });
+    assert.deepEqual(result.cachedFilenames, []);
+    await cache.prune(new Set(result.cachedFilenames));
+    await cache.save();
+  }
+
+  assert.equal(renderCalls.length, 2);
+  assert.deepEqual(
+    Object.keys((await DiagramCache.open(cacheDir)).entries),
+    []
+  );
+});
+
+test('renders a diagram that is the same in several locales once and copies it', async (t) => {
+  const tempRoot = await fs.mkdtemp(
+    path.join(os.tmpdir(), 'docusaurus-prerender-mermaid-')
+  );
+
+  t.after(async () => {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  const siteDir = tempRoot;
+  const outputDir = path.join(siteDir, 'static', 'img', 'diagrams');
+  const tempDir = path.join(siteDir, '.tmp');
+  const renderCalls = [];
+  const diagram = ['```mermaid', 'graph TD', '  A --> B', '```', ''].join('\n');
+
+  for (const dir of [
+    'docs',
+    path.join('i18n', 'en', 'docusaurus-plugin-content-docs', 'current'),
+    path.join('i18n', 'ru', 'docusaurus-plugin-content-docs', 'current'),
+  ]) {
+    await fs.mkdir(path.join(siteDir, dir), { recursive: true });
+    await fs.writeFile(path.join(siteDir, dir, 'same.mdx'), diagram);
+  }
+  await fs.mkdir(tempDir, { recursive: true });
+
+  const result = await renderAllMermaidDiagrams({
+    siteDir,
+    contentPaths: ['docs'],
+    outputDir,
+    themeConfigPath: null,
+    themeConfigHash: 'default',
+    defaultLocale: 'de',
+    outputFormat: 'svg',
+    concurrency: 2,
+    mmdcArgs: ['-b', 'transparent'],
+    tempDir,
+    themeName: 'neutral',
+    outputSuffix: '-light',
+    renderDiagram: async (task) => {
+      renderCalls.push(task.filename);
+      await fs.writeFile(task.outputPath, `<svg>${renderCalls.length}</svg>`);
+    },
+  });
+
+  assert.equal(renderCalls.length, 1);
+  assert.equal(result.copiedCount, 2);
+  const files = (await fs.readdir(outputDir)).sort();
+  assert.deepEqual(
+    files.map((file) => file.replace(/^[a-f0-9]{10}-/, '')),
+    ['de-light.svg', 'en-light.svg', 'ru-light.svg']
+  );
+  for (const file of files) {
+    assert.equal(
+      await fs.readFile(path.join(outputDir, file), 'utf8'),
+      '<svg>1</svg>'
+    );
+  }
 });
