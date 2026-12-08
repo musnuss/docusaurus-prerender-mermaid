@@ -6,6 +6,7 @@ const { exec } = require('child_process');
 const util = require('util');
 const crypto = require('crypto');
 const { createHash, getDiagramFilename } = require('./diagram-utils');
+const { DiagramCache } = require('./cache');
 let pLimit;
 
 const execAsync = util.promisify(exec);
@@ -13,6 +14,7 @@ const execAsync = util.promisify(exec);
 const metadataBlockRegex = /---([\s\S]*?)---/;
 const idRegex = /id:\s*(.*)/;
 const prerenderRegex = /prerender:\s*false/;
+const noCacheRegex = /cache:\s*false/;
 const draftRegex = /draft:\s*true/;
 
 /**
@@ -76,54 +78,9 @@ function extractMermaidBlocks(content) {
  * can be reviewed with its diagrams; skip them only for production.
  */
 const shouldSkipDrafts = () => process.env.NODE_ENV === 'production';
-const cacheVersion = 1;
 
 function createRenderSignature(payload) {
   return crypto.createHash('sha256').update(payload).digest('hex');
-}
-
-async function readCacheIndex(cacheFilePath) {
-  if (!cacheFilePath) {
-    return {};
-  }
-
-  try {
-    const raw = await fs.readFile(cacheFilePath, 'utf8');
-    const parsed = JSON.parse(raw);
-
-    if (parsed.version !== cacheVersion || typeof parsed.tasks !== 'object') {
-      return {};
-    }
-
-    return parsed.tasks;
-  } catch (err) {
-    if (err.code !== 'ENOENT') {
-      error(`Failed to read cache file: ${cacheFilePath}`, err);
-    }
-
-    return {};
-  }
-}
-
-async function writeCacheIndex(cacheFilePath, cacheIndex) {
-  if (!cacheFilePath) {
-    return;
-  }
-
-  await fs.mkdir(path.dirname(cacheFilePath), { recursive: true });
-  await fs.writeFile(
-    cacheFilePath,
-    JSON.stringify({ version: cacheVersion, tasks: cacheIndex }, null, 2)
-  );
-}
-
-async function pathExists(filePath) {
-  try {
-    await fs.access(filePath);
-    return true;
-  } catch (err) {
-    return false;
-  }
 }
 
 // --- Logging helpers ---
@@ -146,7 +103,7 @@ async function renderAllMermaidDiagrams(options) {
     outputDir,
     themeConfigPath,
     themeConfigHash,
-    cacheFilePath,
+    cache = new DiagramCache(null),
     defaultLocale,
     outputFormat,
     concurrency,
@@ -166,8 +123,6 @@ async function renderAllMermaidDiagrams(options) {
   log(`Starting build with concurrency: ${concurrency}`);
 
   await fs.mkdir(outputDir, { recursive: true });
-  const cacheIndex = await readCacheIndex(cacheFilePath);
-  let cacheIndexChanged = false;
 
   const themeConfigFile = themeConfigPath ? `-c "${themeConfigPath}"` : '';
   if (themeConfigPath) {
@@ -266,6 +221,8 @@ async function renderAllMermaidDiagrams(options) {
         mermaidCode,
         outputPath,
         renderSignature,
+        // `cache: false`: rendered on every build, never stored.
+        cached: !noCacheRegex.test(metadataContent),
       });
     }
   }
@@ -288,29 +245,26 @@ async function renderAllMermaidDiagrams(options) {
     renderPromises.push(
       limit(async () => {
         const tempInputFile = path.join(tempDir, `temp_${task.filename}.mmd`);
-        const hasCachedOutput = await pathExists(task.outputPath);
         let wroteTempInput = false;
 
         try {
           if (
-            hasCachedOutput &&
-            cacheIndex[task.filename] === task.renderSignature
+            task.cached &&
+            (await cache.restore(
+              task.filename,
+              task.renderSignature,
+              task.outputPath
+            ))
           ) {
-            success(`Skipping cached: ${task.filename}`);
+            success(`Restored from cache: ${task.filename}`);
             skippedCount++;
             return;
           }
 
-          if (hasCachedOutput) {
-            log(`Cache changed, re-rendering: ${task.filename}`);
-          } else {
-            log(`No cached output found, rendering: ${task.filename}`);
-          }
-
+          log(`Rendering: ${task.filename}`);
           await fs.writeFile(tempInputFile, task.mermaidCode);
           wroteTempInput = true;
 
-          log(`Rendering: ${task.filename}`);
           if (renderDiagram) {
             await renderDiagram({
               ...task,
@@ -329,15 +283,17 @@ async function renderAllMermaidDiagrams(options) {
             );
           }
 
-          cacheIndex[task.filename] = task.renderSignature;
-          cacheIndexChanged = true;
+          if (task.cached) {
+            await cache.store(
+              task.filename,
+              task.renderSignature,
+              task.outputPath
+            );
+          }
           success(`Finished rendering: ${task.filename}`);
           renderedCount++;
         } catch (err) {
-          if (cacheIndex[task.filename]) {
-            delete cacheIndex[task.filename];
-            cacheIndexChanged = true;
-          }
+          cache.forget(task.filename);
 
           error(`Failed to render ${task.filename}`, err);
           if (err.stdout) console.error(err.stdout);
@@ -357,10 +313,6 @@ async function renderAllMermaidDiagrams(options) {
 
   await Promise.all(renderPromises);
 
-  if (cacheIndexChanged) {
-    await writeCacheIndex(cacheFilePath, cacheIndex);
-  }
-
   success(`--- Mermaid Theme Build Finished ('${themeName}') ---`);
   success(`Rendered: ${renderedCount} new`);
   success(`Skipped:  ${skippedCount} cached`);
@@ -370,6 +322,10 @@ async function renderAllMermaidDiagrams(options) {
     renderedCount,
     skippedCount,
     totalCount: uniqueTasks.length,
+    // The images the cache keeps; the rest are pruned from it.
+    cachedFilenames: uniqueTasks
+      .filter((task) => task.cached)
+      .map((task) => task.filename),
   };
 }
 

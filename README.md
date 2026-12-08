@@ -31,7 +31,7 @@ This plugin fixes all of that by doing the rendering **once** at build time (`np
 - **Accessible:** Generates an HTML `<figure>` wrapper with `<img>` and `<figcaption>` for screen readers, filling out `alt` text, caption and `aria-describedby` using your diagram's metadata.
 - **Metadata Support:** Use a frontmatter-like block inside your diagram to add an `id`, `alt` text, `caption`, and link to a text description via `aria-describedby`.
 - **Fully Configurable:** Integrates directly with your `docusaurus.config.ts`, including `themeConfig.mermaid`.
-- **Caching:** Already-rendered diagrams are skipped only when the Mermaid source and render settings still match, so diagram edits and Mermaid config changes automatically invalidate stale cache entries.
+- **Caching:** Already-rendered diagrams are skipped only when the Mermaid source and render settings still match, so diagram edits and Mermaid config changes automatically invalidate stale cache entries. The cache lives in `node_modules/.cache`, which CI build caches keep between builds, so a build on a fresh checkout renders only the diagrams that changed.
 - **Customizable Output:** Choose between SVG and PNG formats, set output directories, and pass custom arguments to the Mermaid CLI.
 - **Concurrency Control:** Configure how many diagrams to render in parallel for optimal build performance.
 
@@ -45,7 +45,7 @@ The plugin operates in three stages:
     - If your color mode switch is disabled via `themeConfig.mermaid.disableColorMode`, it only renders the one default theme defined in `themeConfig.colorMode.defaultMode`.
     - It calls `@mermaid-js/mermaid-cli` (`mmdc`) to render two images for each diagram (e.g., `diagram-de-light.svg` and `diagram-de-dark.svg`) if the theme switch is enabled, or just one image if disabled.
     - It saves these images to the `static/img/diagrams` directory (or your configured `outputDir`).
-    - Caches rendered diagrams to speed up future builds, but automatically re-renders them when the Mermaid source, theme, CLI args, or Mermaid config changes.
+    - Caches rendered diagrams to speed up future builds, but automatically re-renders them when the Mermaid source, theme, CLI args, or Mermaid config changes. See [Build cache](#build-cache).
     - When Docusaurus starts the build process, it copies these images from `static/` to the final `build/` directory automatically.
 
 2.  **Content Transformation (Remark Plugin):**
@@ -156,6 +156,18 @@ All options are optional and are passed to the main plugin in `docusaurus.config
 | `mmdcArgs`       | An array of additional string arguments to pass to the `mmdc` CLI.                                                           | `['-b', 'transparent']`              |
 | `outputSuffixes` | The suffixes to append for light and dark themes.                                                                            | `{ light: '-light', dark: '-dark' }` |
 | `renderInDevelopment` | Render and use the static Mermaid images during `docusaurus start`. Set this to `false` to keep the live Mermaid code blocks in development. | `true` |
+| `cacheDir`       | Where rendered images are cached between builds, relative to `siteDir`. `false` turns the cache off.                          | `'node_modules/.cache/docusaurus-prerender-mermaid'` |
+
+## Build cache
+
+Every rendered image is also copied to `cacheDir`, with an `index.json` that records the Mermaid source and the render settings it was made from. On the next build a diagram whose source and settings still match is copied from there into `static/` instead of being rendered again; only new and changed diagrams are rendered. A diagram with `cache: false` in its metadata is rendered on every build and never stored, for example a Gantt chart whose line at today's date should stay current. Images no diagram uses any more are removed from the cache.
+
+`static/img/diagrams` is usually ignored by Git, so a CI build starts without it. The cache sits in `node_modules/.cache` because that is the folder CI build caches keep for Docusaurus sites:
+
+- **Cloudflare Pages:** turn on *Settings → Build → Build cache*. For Docusaurus projects Pages keeps `node_modules/.cache`, `.docusaurus` and `build` (V2 or V3 build system). The first build after turning it on fills the cache; the build log of the next one shows `Restored from cache:` for every unchanged diagram. An entry is dropped seven days after it was last read.
+- **Other CI:** cache `node_modules/.cache` (or the folder you set in `cacheDir`) between builds.
+
+`docusaurus clear` empties `node_modules/.cache`, so the next build renders every diagram again.
 
 ## Configuration Examples
 
@@ -248,6 +260,7 @@ You can add a metadata block (similar to frontmatter) to the **top** of any ` ``
 - **`caption`**: (String) Adds a `<figcaption>` element below the diagram.
 - **`width`**: (String) Sets the `width` attribute on the `<img>` tags in CSS pixels (e.g., `600` or `600px`, written as `600`). This helps when rendered images are too large on desktop. The HTML `width` attribute only takes a whole number ([HTML Standard](https://html.spec.whatwg.org/multipage/embedded-content-other.html#dimension-attributes)): other values (`auto`, `50%`) are left out; size such images with CSS.
 - **`prerender`**: (`false`) If you set `prerender: false`, this plugin will **skip** this diagram entirely, leaving it for the client-side `@docusaurus/theme-mermaid` to render.
+- **`cache`**: (`false`) If you set `cache: false`, the diagram is rendered on every build and never taken from or stored in the [build cache](#build-cache). Use it for diagrams whose image changes without their code changing, such as a Gantt chart with its line at today's date.
 - **`descriptionId`**: (String) An advanced accessibility feature. Links the images to an external description via `aria-describedby`. This is essential for WCAG compliance for complex diagrams. The value should be the `id` of an existing HTML element on the page that contains the description text.
 
 ### Example

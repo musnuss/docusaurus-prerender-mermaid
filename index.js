@@ -3,6 +3,7 @@ const os = require('os');
 const fs = require('fs/promises');
 const crypto = require('crypto');
 const { renderAllMermaidDiagrams } = require('./renderer');
+const { DiagramCache } = require('./cache');
 const { globalStore } = require('./store');
 
 const activeRenderPromises = new Map();
@@ -73,6 +74,7 @@ module.exports = async function (context, options) {
       dark: '-dark',
     },
     renderInDevelopment: true,
+    cacheDir: 'node_modules/.cache/docusaurus-prerender-mermaid',
   };
   const mergedOptions = { ...defaults, ...options };
   const shouldRenderDiagrams =
@@ -173,12 +175,14 @@ module.exports = async function (context, options) {
     renderVersionSalt,
   });
 
-  const cacheFilePath = path.join(
-    siteDir,
-    '.docusaurus',
-    'docusaurus-plugin-mermaid-static',
-    `cache-${createHash(mergedOptions.outputDir)}.json`
-  );
+  // One folder per output directory, so two instances of the plugin never
+  // share images. `cacheDir: false` turns the cache off.
+  const cacheDir = mergedOptions.cacheDir
+    ? path.join(
+        path.resolve(siteDir, mergedOptions.cacheDir),
+        createHash(mergedOptions.outputDir)
+      )
+    : null;
 
   return {
     name: 'docusaurus-plugin-mermaid-static',
@@ -284,13 +288,14 @@ module.exports = async function (context, options) {
         }
 
         // ### 7. Define Common Options for Renderer ###
+        const cache = await DiagramCache.open(cacheDir);
         const commonRenderOptions = {
           siteDir,
           contentPaths: mergedOptions.contentPaths,
           outputDir: absoluteOutputDir,
           themeConfigPath,
           themeConfigHash,
-          cacheFilePath,
+          cache,
           defaultLocale: i18n.defaultLocale,
           locales: i18n.locales,
           outputFormat: mergedOptions.outputFormat,
@@ -302,6 +307,7 @@ module.exports = async function (context, options) {
         try {
           // ### 8. RUN RENDERER (Once or Twice) ###
           let totalRendered = 0;
+          const cachedFilenames = new Set();
           for (const theme of themesToRender) {
             console.log(
               `[Mermaid-Static] Rendering theme ('${theme.themeName}')...`
@@ -312,8 +318,14 @@ module.exports = async function (context, options) {
               outputSuffix: theme.outputSuffix,
             });
             totalRendered += renderResult.renderedCount;
+            renderResult.cachedFilenames.forEach((filename) =>
+              cachedFilenames.add(filename)
+            );
           }
           // ### END RUN ###
+
+          await cache.prune(cachedFilenames);
+          await cache.save();
 
           if (process.env.NODE_ENV !== 'production' && totalRendered > 0) {
             globalStore.set({
