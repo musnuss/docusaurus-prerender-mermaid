@@ -45,6 +45,7 @@ The plugin operates in three stages:
     - If your color mode switch is disabled via `themeConfig.mermaid.disableColorMode`, it only renders the one default theme defined in `themeConfig.colorMode.defaultMode`.
     - It calls `@mermaid-js/mermaid-cli` (`mmdc`) to render two images for each diagram (e.g., `diagram-de-light.svg` and `diagram-de-dark.svg`) if the theme switch is enabled, or just one image if disabled.
     - All diagrams are rendered in one browser, started once per build through the Mermaid CLI's `run()`, with the options `mmdc` would use for the same arguments; `concurrency` diagrams render at a time, each in its own page. If `mmdcArgs` holds an argument the plugin does not know, it falls back to running `npx mmdc` once per diagram. The browser is not started at all when every image comes from the cache.
+    - A diagram whose code and settings are the same in several locales (one that was not translated) is rendered once and copied to the other locales' files.
     - It saves these images to the `static/img/diagrams` directory (or your configured `outputDir`).
     - Caches rendered diagrams to speed up future builds, but automatically re-renders them when the Mermaid source, theme, CLI args, or Mermaid config changes. See [Build cache](#build-cache).
     - When Docusaurus starts the build process, it copies these images from `static/` to the final `build/` directory automatically.

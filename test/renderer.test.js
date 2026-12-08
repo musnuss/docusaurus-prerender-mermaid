@@ -480,3 +480,62 @@ test('renders a diagram with cache: false on every build and never stores it', a
     []
   );
 });
+
+test('renders a diagram that is the same in several locales once and copies it', async (t) => {
+  const tempRoot = await fs.mkdtemp(
+    path.join(os.tmpdir(), 'docusaurus-prerender-mermaid-')
+  );
+
+  t.after(async () => {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  const siteDir = tempRoot;
+  const outputDir = path.join(siteDir, 'static', 'img', 'diagrams');
+  const tempDir = path.join(siteDir, '.tmp');
+  const renderCalls = [];
+  const diagram = ['```mermaid', 'graph TD', '  A --> B', '```', ''].join('\n');
+
+  for (const dir of [
+    'docs',
+    path.join('i18n', 'en', 'docusaurus-plugin-content-docs', 'current'),
+    path.join('i18n', 'ru', 'docusaurus-plugin-content-docs', 'current'),
+  ]) {
+    await fs.mkdir(path.join(siteDir, dir), { recursive: true });
+    await fs.writeFile(path.join(siteDir, dir, 'same.mdx'), diagram);
+  }
+  await fs.mkdir(tempDir, { recursive: true });
+
+  const result = await renderAllMermaidDiagrams({
+    siteDir,
+    contentPaths: ['docs'],
+    outputDir,
+    themeConfigPath: null,
+    themeConfigHash: 'default',
+    defaultLocale: 'de',
+    outputFormat: 'svg',
+    concurrency: 2,
+    mmdcArgs: ['-b', 'transparent'],
+    tempDir,
+    themeName: 'neutral',
+    outputSuffix: '-light',
+    renderDiagram: async (task) => {
+      renderCalls.push(task.filename);
+      await fs.writeFile(task.outputPath, `<svg>${renderCalls.length}</svg>`);
+    },
+  });
+
+  assert.equal(renderCalls.length, 1);
+  assert.equal(result.copiedCount, 2);
+  const files = (await fs.readdir(outputDir)).sort();
+  assert.deepEqual(
+    files.map((file) => file.replace(/^[a-f0-9]{10}-/, '')),
+    ['de-light.svg', 'en-light.svg', 'ru-light.svg']
+  );
+  for (const file of files) {
+    assert.equal(
+      await fs.readFile(path.join(outputDir, file), 'utf8'),
+      '<svg>1</svg>'
+    );
+  }
+});
