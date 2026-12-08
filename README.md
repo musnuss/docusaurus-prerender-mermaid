@@ -44,6 +44,7 @@ The plugin operates in three stages:
     - Reads your `docusaurus.config.ts` to find your light and dark theme names for Mermaid. If you have `mermaid.config.json` file, it uses the settings from there instead of `docusaurus.config.ts`.
     - If your color mode switch is disabled via `themeConfig.mermaid.disableColorMode`, it only renders the one default theme defined in `themeConfig.colorMode.defaultMode`.
     - It calls `@mermaid-js/mermaid-cli` (`mmdc`) to render two images for each diagram (e.g., `diagram-de-light.svg` and `diagram-de-dark.svg`) if the theme switch is enabled, or just one image if disabled.
+    - All diagrams are rendered in one browser, started once per build through the Mermaid CLI's `run()`, with the options `mmdc` would use for the same arguments; `concurrency` diagrams render at a time, each in its own page. If `mmdcArgs` holds an argument the plugin does not know, it falls back to running `npx mmdc` once per diagram. The browser is not started at all when every image comes from the cache.
     - It saves these images to the `static/img/diagrams` directory (or your configured `outputDir`).
     - Caches rendered diagrams to speed up future builds, but automatically re-renders them when the Mermaid source, theme, CLI args, or Mermaid config changes. See [Build cache](#build-cache).
     - When Docusaurus starts the build process, it copies these images from `static/` to the final `build/` directory automatically.
@@ -152,8 +153,8 @@ All options are optional and are passed to the main plugin in `docusaurus.config
 | `outputDir`      | The directory to output rendered images to, relative to the **`static`** directory.                                          | `'img/diagrams'`                     |
 | `outputFormat`   | The output format. Can be `'svg'` or `'png'`.                                                                                | `'svg'`                              |
 | `configFile`     | Path to a physical `mermaid.config.json` file. If provided, this **overrides** `themeConfig.mermaid.config` for base styles. | `'mermaid.config.json'`              |
-| `concurrency`    | The number of diagrams to render concurrently.                                                                               | `os.cpus().length`                   |
-| `mmdcArgs`       | An array of additional string arguments to pass to the `mmdc` CLI.                                                           | `['-b', 'transparent']`              |
+| `concurrency`    | The number of diagrams to render concurrently (pages open at once in the shared browser).                                    | `os.cpus().length`                   |
+| `mmdcArgs`       | Additional `mmdc` arguments (`-b`, `-c`, `-C`, `-I`, `-p`, `-s`, `-w`, `-H`, `-e`, `-f`, `--iconPacks`…), read as `mmdc` reads them. | `['-b', 'transparent']`              |
 | `outputSuffixes` | The suffixes to append for light and dark themes.                                                                            | `{ light: '-light', dark: '-dark' }` |
 | `renderInDevelopment` | Render and use the static Mermaid images during `docusaurus start`. Set this to `false` to keep the live Mermaid code blocks in development. | `true` |
 | `cacheDir`       | Where rendered images are cached between builds, relative to `siteDir`. `false` turns the cache off.                          | `'node_modules/.cache/docusaurus-prerender-mermaid'` |

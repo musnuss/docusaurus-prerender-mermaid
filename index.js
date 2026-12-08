@@ -4,6 +4,7 @@ const fs = require('fs/promises');
 const crypto = require('crypto');
 const { renderAllMermaidDiagrams } = require('./renderer');
 const { DiagramCache } = require('./cache');
+const { BrowserRenderer, parseMmdcArgs } = require('./mmdc');
 const { globalStore } = require('./store');
 
 const activeRenderPromises = new Map();
@@ -184,6 +185,22 @@ module.exports = async function (context, options) {
       )
     : null;
 
+  /**
+   * One browser for all diagrams. Arguments this plugin cannot read itself
+   * are left to `npx mmdc`, one process per diagram, as before.
+   */
+  function createBrowserRenderer() {
+    try {
+      parseMmdcArgs(mergedOptions.mmdcArgs);
+    } catch (err) {
+      console.warn(
+        `[Mermaid-Static] ${err.message}; rendering each diagram with npx mmdc instead.`
+      );
+      return null;
+    }
+    return new BrowserRenderer(siteDir);
+  }
+
   return {
     name: 'docusaurus-plugin-mermaid-static',
 
@@ -289,6 +306,7 @@ module.exports = async function (context, options) {
 
         // ### 7. Define Common Options for Renderer ###
         const cache = await DiagramCache.open(cacheDir);
+        const browserRenderer = createBrowserRenderer();
         const commonRenderOptions = {
           siteDir,
           contentPaths: mergedOptions.contentPaths,
@@ -302,6 +320,9 @@ module.exports = async function (context, options) {
           concurrency: mergedOptions.concurrency,
           mmdcArgs: mergedOptions.mmdcArgs,
           tempDir: pluginTempDir,
+          renderDiagram: browserRenderer
+            ? (task) => browserRenderer.render(task)
+            : undefined,
         };
 
         try {
@@ -333,6 +354,7 @@ module.exports = async function (context, options) {
             });
           }
         } finally {
+          await browserRenderer?.close();
           if (didCreateTempConfig && themeConfigPath) {
             try {
               await fs.unlink(themeConfigPath);
