@@ -70,8 +70,10 @@ You need to install the plugin from the npm registry:
 
 ```bash
 # With npm
-npm install @barrierenlos/docusaurus-prerender-mermaid
+npm install @barrierenlos/docusaurus-prerender-mermaid @mermaid-js/mermaid-cli
 ```
+
+The plugin renders with the site's own `@mermaid-js/mermaid-cli` (a peer dependency, 11.15 or newer, which can render many diagrams in one browser) and the `puppeteer` it brings, so the site decides which Mermaid and which browser are used and only one copy is installed.
 
 ## Setup
 
