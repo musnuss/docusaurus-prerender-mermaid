@@ -6,6 +6,7 @@ const { renderAllMermaidDiagrams } = require('./renderer');
 const { DiagramCache } = require('./cache');
 const { BrowserRenderer, parseMmdcArgs } = require('./mmdc');
 const { globalStore } = require('./store');
+const { toPosixPath } = require('./diagram-utils');
 
 const activeRenderPromises = new Map();
 
@@ -119,7 +120,10 @@ module.exports = async function (context, options) {
   }
 
   // ### 5. Resolve Config for Remark ###
-  const publicDir = path.join(siteConfig.baseUrl, mergedOptions.outputDir);
+  // A URL, so with `/` on every platform.
+  const publicDir = toPosixPath(
+    path.join(siteConfig.baseUrl, mergedOptions.outputDir)
+  );
   const baseRenderVersionSalt = createHash(
     JSON.stringify({
       outputFormat: mergedOptions.outputFormat,

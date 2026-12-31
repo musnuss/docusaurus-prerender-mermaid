@@ -539,3 +539,58 @@ test('renders a diagram that is the same in several locales once and copies it',
     );
   }
 });
+
+test('finds Markdown and MDX files in nested content paths and translations', async (t) => {
+  const tempRoot = await fs.mkdtemp(
+    path.join(os.tmpdir(), 'docusaurus-prerender-mermaid-')
+  );
+
+  t.after(async () => {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  const siteDir = tempRoot;
+  const outputDir = path.join(siteDir, 'static', 'img', 'diagrams');
+  const tempDir = path.join(siteDir, '.tmp');
+  const translations = ['i18n', 'fr', 'docusaurus-plugin-content-docs'];
+  await fs.mkdir(tempDir, { recursive: true });
+
+  for (const [id, ...segments] of [
+    ['top', 'docs', 'top.md'],
+    ['deep', 'docs', 'a', 'b', 'deep.mdx'],
+    ['guide', 'guides', 'part', 'guide.md'],
+    ['translated', ...translations, 'current', 'a', 'translated.md'],
+    ['outside', 'guides', 'other', 'outside.md'],
+    ['text', 'docs', 'text.txt'],
+  ]) {
+    const file = path.join(siteDir, ...segments);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(
+      file,
+      ['```mermaid', '---', `id: ${id}`, '---', 'graph TD', '```', ''].join('\n')
+    );
+  }
+
+  await renderAllMermaidDiagrams({
+    siteDir,
+    // With the separator of the platform, as a config using `path.join` has it.
+    contentPaths: ['docs', path.join('guides', 'part')],
+    outputDir,
+    themeConfigPath: null,
+    themeConfigHash: 'default',
+    defaultLocale: 'en',
+    outputFormat: 'svg',
+    concurrency: 1,
+    mmdcArgs: [],
+    tempDir,
+    themeName: 'neutral',
+    outputSuffix: '-light',
+    renderDiagram: (task) => fs.writeFile(task.outputPath, '<svg/>'),
+  });
+
+  const files = await fs.readdir(outputDir);
+  assert.deepEqual(
+    files.map((file) => file.split('-')[0]).sort(),
+    ['deep', 'guide', 'top', 'translated']
+  );
+});

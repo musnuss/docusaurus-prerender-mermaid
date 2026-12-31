@@ -5,8 +5,22 @@ function createHash(str) {
   return crypto.createHash('md5').update(str).digest('hex').substring(0, 10);
 }
 
-function normalizePathForHash(filePath) {
+/**
+ * The path with `/` as the separator on every platform: `path` returns `\` on
+ * Windows, where glob patterns, URLs and hashes need `/`. A path that already
+ * has `/` (every path on Linux and macOS) stays as it is.
+ */
+function toPosixPath(filePath) {
   return filePath.split(path.sep).join('/');
+}
+
+/**
+ * The locale of a translated file, from the folder under `i18n/`; the default
+ * locale for the original sources. Reads paths with either separator.
+ */
+function getLocale(filePath, defaultLocale) {
+  const match = filePath.match(/i18n[\\/]([^\\/]+)[\\/]/);
+  return match ? match[1] : defaultLocale;
 }
 
 function getDiagramAssetBaseName(options) {
@@ -19,7 +33,7 @@ function getDiagramAssetBaseName(options) {
   }
 
   const relativeFilePath = siteDir ? path.relative(siteDir, filePath) : filePath;
-  const sourceLocation = normalizePathForHash(relativeFilePath || filePath);
+  const sourceLocation = toPosixPath(relativeFilePath || filePath);
   const sourceHash = createHash(`${sourceLocation}:${diagramIndex}`);
 
   return `${resolvedId}-${sourceHash}`;
@@ -36,4 +50,6 @@ module.exports = {
   createHash,
   getDiagramAssetBaseName,
   getDiagramFilename,
+  getLocale,
+  toPosixPath,
 };
