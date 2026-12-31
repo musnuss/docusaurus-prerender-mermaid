@@ -5,7 +5,12 @@ const path = require('path');
 const { exec } = require('child_process');
 const util = require('util');
 const crypto = require('crypto');
-const { createHash, getDiagramFilename, toPosixPath } = require('./diagram-utils');
+const {
+  createHash,
+  getDiagramFilename,
+  getLocale,
+  toPosixPath,
+} = require('./diagram-utils');
 const { DiagramCache } = require('./cache');
 let pLimit;
 
@@ -159,8 +164,7 @@ async function renderAllMermaidDiagrams(options) {
     }
 
     const relativePath = path.relative(siteDir, file);
-    const localeMatch = relativePath.match(/i18n\/([^\/]+)\//);
-    const locale = localeMatch ? localeMatch[1] : defaultLocale;
+    const locale = getLocale(relativePath, defaultLocale);
 
     const mermaidBlocks = extractMermaidBlocks(content);
     if (mermaidBlocks.length > 0) {

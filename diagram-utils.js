@@ -14,6 +14,15 @@ function toPosixPath(filePath) {
   return filePath.split(path.sep).join('/');
 }
 
+/**
+ * The locale of a translated file, from the folder under `i18n/`; the default
+ * locale for the original sources. Reads paths with either separator.
+ */
+function getLocale(filePath, defaultLocale) {
+  const match = filePath.match(/i18n[\\/]([^\\/]+)[\\/]/);
+  return match ? match[1] : defaultLocale;
+}
+
 function getDiagramAssetBaseName(options) {
   const { id, mermaidCode, hasExplicitId, siteDir, filePath, diagramIndex } =
     options;
@@ -41,5 +50,6 @@ module.exports = {
   createHash,
   getDiagramAssetBaseName,
   getDiagramFilename,
+  getLocale,
   toPosixPath,
 };

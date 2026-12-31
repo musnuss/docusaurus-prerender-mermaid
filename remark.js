@@ -1,6 +1,6 @@
 // remark.js
 const { visit } = require('unist-util-visit');
-const { createHash, getDiagramFilename } = require('./diagram-utils');
+const { createHash, getDiagramFilename, getLocale } = require('./diagram-utils');
 const { globalStore } = require('./store');
 
 const metadataBlockRegex = /---([\s\S]*?)---/;
@@ -144,8 +144,7 @@ module.exports = () => {
 
       if (useRenderedDiagrams) {
         const filePath = file.path;
-        const localeMatch = filePath.match(/i18n\/([^\/]+)\//);
-        const locale = localeMatch ? localeMatch[1] : defaultLocale;
+        const locale = getLocale(filePath, defaultLocale);
         const versionBase = JSON.stringify({
           mermaidCode,
           renderVersionSalt,
