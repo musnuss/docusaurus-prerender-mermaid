@@ -5,7 +5,7 @@ const path = require('path');
 const { exec } = require('child_process');
 const util = require('util');
 const crypto = require('crypto');
-const { createHash, getDiagramFilename } = require('./diagram-utils');
+const { createHash, getDiagramFilename, toPosixPath } = require('./diagram-utils');
 const { DiagramCache } = require('./cache');
 let pLimit;
 
@@ -131,6 +131,7 @@ async function renderAllMermaidDiagrams(options) {
 
   const themeNameConfig = `-t ${themeName}`;
 
+  // globby takes `/` as the only separator and reads `\` as an escape.
   const globPatterns = [
     // original sources
     ...contentPaths.flatMap((contentPath) => [
@@ -140,7 +141,7 @@ async function renderAllMermaidDiagrams(options) {
     // localized plugin content
     path.join('i18n', '*', 'docusaurus-plugin-content-*', '**/*.md'),
     path.join('i18n', '*', 'docusaurus-plugin-content-*', '**/*.mdx'),
-  ];
+  ].map(toPosixPath);
 
   log(`Globbing patterns: \n- ${globPatterns.join('\n- ')}`);
 
