@@ -1,7 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs/promises');
+const os = require('os');
+const path = require('path');
 
 const remarkMermaidStatic = require('../remark');
+const { renderAllMermaidDiagrams } = require('../renderer');
 const { globalStore } = require('../store');
 
 /** The `src` of each image the plugin puts in place of one mermaid block. */
@@ -110,4 +114,36 @@ test('reads the locale of a translated file from POSIX and Windows paths', () =>
     assert.match(light, new RegExp(`-${locale}-light\\.svg\\?`), filePath);
     assert.match(dark, new RegExp(`-${locale}-dark\\.svg\\?`), filePath);
   }
+});
+
+test('points to the image the renderer writes for a file with CRLF line endings', async (t) => {
+  const siteDir = await fs.mkdtemp(
+    path.join(os.tmpdir(), 'docusaurus-prerender-mermaid-')
+  );
+  t.after(() => fs.rm(siteDir, { recursive: true, force: true }));
+
+  const code = 'graph TD\r\n  A --> B\r\n  B --> C';
+  const docPath = path.join(siteDir, 'docs', 'page.md');
+  const outputDir = path.join(siteDir, 'static');
+  await fs.mkdir(path.dirname(docPath));
+  await fs.writeFile(docPath, `\`\`\`mermaid\r\n${code}\r\n\`\`\`\r\n`);
+
+  await renderAllMermaidDiagrams({
+    siteDir,
+    contentPaths: ['docs'],
+    outputDir,
+    defaultLocale: 'en',
+    outputFormat: 'svg',
+    concurrency: 1,
+    mmdcArgs: [],
+    tempDir: siteDir,
+    themeName: 'neutral',
+    outputSuffix: '-light',
+    renderDiagram: (task) => fs.writeFile(task.outputPath, '<svg/>'),
+  });
+
+  const [light] = imageSources(code, docPath, { siteDir });
+  assert.deepEqual(await fs.readdir(outputDir), [
+    path.posix.basename(light.split('?')[0]),
+  ]);
 });
